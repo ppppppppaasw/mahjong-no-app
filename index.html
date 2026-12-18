@@ -326,7 +326,7 @@
           <option value="avoidLastRate">ラス回避率 (高い順)</option>
           <option value="avgRaw">平均持ち点 (高い順)</option>
           <option value="topAvgRaw">トップ時平均持ち点 (高い順)</option>
-          <option value="tobiRate">飛び率 (低い順)</option>
+          <option value="tobiRate">ハコ下率 (低い順)</option>
         </select>
       </div>
 
@@ -387,7 +387,7 @@
           </div>
 
           <div class="stat-card">
-            <div style="font-size:0.66rem; color:#64748b;">飛び率</div>
+            <div style="font-size:0.66rem; color:#64748b;">ハコ下率</div>
             <div id="stat-tobi-rate" style="font-size:0.92rem; font-weight:bold;">- %</div>
             <div id="stat-tobi-count" style="font-size:0.61rem; color:#64748b;">-</div>
           </div>
@@ -412,6 +412,14 @@
           <select id="records-member-select" onchange="renderRecords()" class="period-select"></select>
         </div>
         <div id="records-list"></div>
+      </div>
+
+      <div class="stats-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">
+          <span style="font-weight: bold; font-size: 0.92rem;">📜 半期ごとの成績</span>
+          <select id="past-period-select" onchange="renderPastPeriods()" class="period-select"></select>
+        </div>
+        <div id="past-period-list"></div>
       </div>
     </div>
 
@@ -1269,6 +1277,9 @@
     // ===== バージョン =====
     // 新しいものを上に追加していく
     const VERSION_HISTORY = [
+      ['v2.11', '2026-12-16', ['半期ごとの成績を、このツールの対局記録から自動で集計するように（今期は集計中として表示）']],
+      ['v2.10', '2026-12-16', ['記録タブに「過去の半期成績」を追加（2026年上半期の最終スコアを登録）']],
+      ['v2.9', '2026-12-15', ['「飛び」の表記を「ハコ下」に変更（ハコ下率・ハコ下回避・最多ハコ下など）']],
       ['v2.8', '2026-11-02', ['ツモの打点を「子／親の支払い」で入力できるように（親のツモはオール）', '打点の合計を自動計算して表示']],
       ['v2.7', '2026-11-02', ['点数表の下に「🀄 局データを記録」ボタンを追加（一番新しい半荘の入力画面がすぐ開く）', '入力画面のタイトルから半荘を切り替えられるように']],
       ['v2.6', '2026-10-31', ['局の入力画面を画面中央の大きな表示に変更', 'リーチ・副露・結果・和了・放銃・聴牌・打点を最初から全部表示（どこからでも入力可）', '和了・放銃・聴牌を選ぶと、ツモ/ロン/流局が自動で切り替わるように']],
@@ -2603,7 +2614,7 @@
         ['連対率', st => st.rentaiRate, st => `${st.rentaiRate.toFixed(1)}%`],
         ['ラス回避率', st => st.avoidLastRate, st => `${st.avoidLastRate.toFixed(1)}%`],
         ['安定度', st => -calculateSD(st.ptList, st.avgPt), st => `SD ${calculateSD(st.ptList, st.avgPt).toFixed(1)}P`],
-        ['飛び回避', st => -st.tobiRate, st => `飛び率 ${st.tobiRate.toFixed(1)}%`],
+        ['ハコ下回避', st => -st.tobiRate, st => `ハコ下率 ${st.tobiRate.toFixed(1)}%`],
       ];
       // 各軸の偏差値（期間内に対局した全員が母集団）
       const scoreOf = AXES.map(([, f]) => {
@@ -2780,8 +2791,93 @@
       }).join('');
     }
 
+    // ===== 過去の半期成績 =====
+    // ・このツールで記録した対局は、半期ごとに自動で集計する（今期は「集計中」として表示）
+    // ・このツールを使う前の期だけ、下の PAST_PERIODS に手入力で残す
+    //   （同じ期が自動集計にもある場合は、手入力の方を優先して表示）
+    // key は '年-1'（上半期）/ '年-2'（下半期）
+    const PAST_PERIODS = [
+      {
+        key: '2026-1',
+        note: '旧アプリの集計（28対局）より',
+        results: [
+          ['いっさ', 689.7],
+          ['野村', 662.3],   // アグノム 444.1 ＋ のむさん 218.2
+          ['松澤', -6.9],
+          ['智哉', -133.8],
+          ['森田', -277.4],
+          ['響', -553.2],
+        ],
+      },
+    ];
+
+    const halfKeyOf = dateStr => `${dateStr.slice(0, 4)}-${Number(dateStr.slice(5, 7)) <= 6 ? 1 : 2}`;
+    const halfLabelOf = key => `${key.slice(0, 4)}年 ${key.endsWith('-1') ? '上半期' : '下半期'}`;
+
+    // このツールの対局記録から、半期ごとのPtを集計する
+    function computeHalfPeriods() {
+      const sessionHalf = {};
+      sessions.forEach(s => { if (s.play_date) sessionHalf[s.id] = halfKeyOf(s.play_date); });
+      const halves = {}; // key -> { pts: {mId: pt}, games: {mId: n}, total: 半荘数 }
+      allGames.forEach(g => {
+        const key = sessionHalf[g.session_id];
+        if (!key) return;
+        const active = [];
+        allMembers.forEach((m, idx) => {
+          const sc = scoresMap[`${g.id}_${m.id}`];
+          if (sc !== undefined && sc !== null) active.push({ id: m.id, idx, raw: Number(sc) });
+        });
+        if (active.length !== 4) return;
+        const h = halves[key] || (halves[key] = { pts: {}, games: {}, total: 0 });
+        h.total += 1;
+        calculateGameResult(active).forEach(r => {
+          const mId = active.find(a => a.idx === r.idx).id;
+          h.pts[mId] = (h.pts[mId] || 0) + r.totalPt;
+          h.games[mId] = (h.games[mId] || 0) + 1;
+        });
+      });
+      return halves;
+    }
+
+    function renderPastPeriods() {
+      const nameOf = id => allMembers.find(m => m.id === id)?.name || '不明';
+      const now = new Date();
+      const currentKey = `${now.getFullYear()}-${now.getMonth() + 1 <= 6 ? 1 : 2}`;
+
+      // 自動集計分と手入力分をまとめる
+      const periods = {};
+      Object.entries(computeHalfPeriods()).forEach(([key, h]) => {
+        periods[key] = {
+          key,
+          note: key === currentKey
+            ? `このツールの対局記録から自動集計（${h.total}半荘・集計中）`
+            : `このツールの対局記録から自動集計（${h.total}半荘）`,
+          results: Object.keys(h.pts).map(id => [nameOf(id), Math.round(h.pts[id] * 10) / 10, h.games[id]]),
+        };
+      });
+      PAST_PERIODS.forEach(p => { periods[p.key] = p; }); // 手入力を優先
+      const list = Object.values(periods).sort((a, b) => (a.key < b.key ? 1 : -1)); // 新しい期が上
+
+      const sel = document.getElementById('past-period-select');
+      const prev = sel.value;
+      sel.innerHTML = list.map(p => `<option value="${p.key}">${halfLabelOf(p.key)}${p.key === currentKey ? '（今期）' : ''}</option>`).join('');
+      if (prev && list.some(p => p.key === prev)) sel.value = prev;
+
+      const box = document.getElementById('past-period-list');
+      const p = list.find(x => x.key === sel.value);
+      if (!p) { box.innerHTML = '<p style="font-size:0.8rem; color:#64748b; padding:8px 0;">記録がありません</p>'; return; }
+      const sorted = [...p.results].sort((a, b) => b[1] - a[1]);
+      box.innerHTML = (p.note ? `<div style="font-size:0.63rem; color:#94a3b8; margin:4px 0 2px;">${p.note}</div>` : '') +
+        sorted.map(([name, pt, games], i) => `
+          <div class="record-row">
+            <span class="record-label">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `<span style="display:inline-block; width:1.3em; text-align:center; color:#94a3b8;">${i + 1}</span>`} ${name}${games ? `<span class="record-val">(${games}局)</span>` : ''}</span>
+            <span class="record-holder ${pt >= 0 ? 'pt-plus' : 'pt-minus'}">${pt >= 0 ? '+' : ''}${pt.toFixed(1)} P</span>
+          </div>`).join('');
+    }
+
     // ===== 記録タブ =====
     function renderRecords() {
+      renderPastPeriods();
       const listEl = document.getElementById('records-list');
       const nameOf = id => allMembers.find(m => m.id === id)?.name || '不明';
 
@@ -2876,7 +2972,7 @@
         ['最長連続ラス', o => o.best.last || 0, ren, true, 1],
         ['最長連続逆連対', o => o.best.gyaku || 0, ren, true, 1],
         ['最長トップなし', o => o.best.noTop || 0, v => `${v}局連続`, true, 1],
-        ['最多飛び', o => o.tobi, v => `${v}回`, true, 1],
+        ['最多ハコ下', o => o.tobi, v => `${v}回`, true, 1],
       ];
       const LIVE = [
         ['🔥 連続トップ中', 'top', ''],
@@ -2923,8 +3019,8 @@
         });
         recRow = ([label, get, fmt, , minVal]) => {
           const v = get(o);
-          const ok = v !== undefined && isFinite(v) && (minVal === undefined || v >= minVal || label === '最多飛び');
-          const lbl = label === '最多対局数' ? '対局数' : label === '最多飛び' ? '飛び回数' : label;
+          const ok = v !== undefined && isFinite(v) && (minVal === undefined || v >= minVal || label === '最多ハコ下');
+          const lbl = label === '最多対局数' ? '対局数' : label === '最多ハコ下' ? 'ハコ下回数' : label;
           return rowHtml(lbl, ok ? valHtml(fmt(v)) : empty);
         };
       }
